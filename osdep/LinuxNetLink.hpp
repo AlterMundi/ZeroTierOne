@@ -14,6 +14,7 @@
 #ifdef __LINUX__
 
 #include <asm/types.h>
+#include <atomic>
 #include <linux/rtnetlink.h>
 #include <map>
 #include <set>
@@ -97,6 +98,11 @@ class LinuxNetLink {
 
 	void addRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* ifaceName);
 	void delRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* ifaceName);
+	void addRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* ifaceName, int tableId);
+	void delRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* ifaceName, int tableId);
+
+	void addPolicyRule(const InetAddress& from, int tableId, int priority);
+	void delPolicyRule(const InetAddress& from, int tableId, int priority);
 
 	void addAddress(const InetAddress& addr, const char* iface);
 	void removeAddress(const InetAddress& addr, const char* iface);
@@ -127,7 +133,7 @@ class LinuxNetLink {
 	Thread _t;
 	bool _running;
 
-	uint32_t _seq;
+	std::atomic<uint32_t> _seq;
 
 	std::map<InetAddress, std::set<LinuxNetLink::Route> > _routes;
 	Mutex _routes_m;

@@ -16,6 +16,7 @@
 
 #include "LinuxNetLink.hpp"
 
+#include <linux/fib_rules.h>
 #include <linux/if_tun.h>
 #include <unistd.h>
 
@@ -42,6 +43,12 @@ struct nl_adr_req {
 	struct nlmsghdr nl;
 	struct ifaddrmsg ifa;
 	char buf[8192];
+};
+
+struct nl_rule_req {
+	struct nlmsghdr nl;
+	struct fib_rule_hdr frh;
+	char buf[1024];
 };
 
 LinuxNetLink::LinuxNetLink() : _t(), _running(false), _seq(0), _interfaces(), _if_m(), _fd(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE)), _la({ 0 })
@@ -677,6 +684,11 @@ void LinuxNetLink::_requestInterfaceList()
 
 void LinuxNetLink::addRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* ifaceName)
 {
+	addRoute(target, via, src, ifaceName, RT_TABLE_MAIN);
+}
+
+void LinuxNetLink::addRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* ifaceName, int tableId)
+{
 	if (! target)
 		return;
 
@@ -703,7 +715,7 @@ void LinuxNetLink::addRoute(const InetAddress& target, const InetAddress& via, c
 	char tmp[64];
 	char tmp2[64];
 	char tmp3[64];
-	fprintf(stderr, "Adding Route. target: %s via: %s src: %s iface: %s\n", target.toString(tmp), via.toString(tmp2), src.toString(tmp3), ifaceName);
+	fprintf(stderr, "Adding Route. target: %s via: %s src: %s iface: %s table: %d\n", target.toString(tmp), via.toString(tmp2), src.toString(tmp3), ifaceName, tableId);
 #endif
 
 	int rtl = sizeof(struct rtmsg);
@@ -723,24 +735,13 @@ void LinuxNetLink::addRoute(const InetAddress& target, const InetAddress& via, c
 	rtl += rtap->rta_len;
 
 	if (via) {
-		/*
-		 *  Setting a metric keeps zerotier routes from taking priority over physical
-		 *  At best the computer would use zerotier through the router instead of the LAN.
-		 *  At worst it stops working at all.
-		 *
-		 *  default via 192.168.82.1 dev eth0 proto dhcp src 192.168.82.169 metric 202
-		 *  10.147.17.0/24 dev zt5u4uptmb proto kernel scope link src 10.147.17.94
-		 *  192.168.82.0/24 dev eth0 proto dhcp scope link src 192.168.82.169 metric 202
-		 *  192.168.82.0/24 via 10.147.17.1 dev zt5u4uptmb proto static metric 5000
-		 *
-		 */
-		rtap = (struct rtattr*)(((char*)rtap) + rtap->rta_len);
+		rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
 		rtap->rta_type = RTA_PRIORITY;
 		rtap->rta_len = RTA_LENGTH(sizeof(ZT_RTE_METRIC));
 		memcpy(RTA_DATA(rtap), &ZT_RTE_METRIC, sizeof(ZT_RTE_METRIC));
-		rtl += rtap->rta_len;
+		rtl += RTA_ALIGN(rtap->rta_len);
 
-		rtap = (struct rtattr*)(((char*)rtap) + rtap->rta_len);
+		rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
 		rtap->rta_type = RTA_GATEWAY;
 		if (via.isV4()) {
 			rtap->rta_len = RTA_LENGTH(sizeof(struct in_addr));
@@ -750,10 +751,10 @@ void LinuxNetLink::addRoute(const InetAddress& target, const InetAddress& via, c
 			rtap->rta_len = RTA_LENGTH(sizeof(struct in6_addr));
 			memcpy(RTA_DATA(rtap), &((struct sockaddr_in6*)&via)->sin6_addr, sizeof(struct in6_addr));
 		}
-		rtl += rtap->rta_len;
+		rtl += RTA_ALIGN(rtap->rta_len);
 	}
 	else if (src) {
-		rtap = (struct rtattr*)(((char*)rtap) + rtap->rta_len);
+		rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
 		rtap->rta_type = RTA_SRC;
 		if (src.isV4()) {
 			rtap->rta_len = RTA_LENGTH(sizeof(struct in_addr));
@@ -763,18 +764,29 @@ void LinuxNetLink::addRoute(const InetAddress& target, const InetAddress& via, c
 			rtap->rta_len = RTA_LENGTH(sizeof(struct in6_addr));
 			memcpy(RTA_DATA(rtap), &((struct sockaddr_in6*)&src)->sin6_addr, sizeof(struct in6_addr));
 		}
+		rtl += RTA_ALIGN(rtap->rta_len);
 		req.rt.rtm_src_len = src.netmaskBits();
 	}
 
 	if (ifaceName != NULL) {
 		int interface_index = _indexForInterface(ifaceName);
 		if (interface_index != -1) {
-			rtap = (struct rtattr*)(((char*)rtap) + rtap->rta_len);
+			rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
 			rtap->rta_type = RTA_OIF;
 			rtap->rta_len = RTA_LENGTH(sizeof(int));
 			memcpy(RTA_DATA(rtap), &interface_index, sizeof(int));
-			rtl += rtap->rta_len;
+			rtl += RTA_ALIGN(rtap->rta_len);
 		}
+	}
+
+	// For custom tables, always emit RTA_TABLE (u32) to avoid uint8_t truncation
+	if (tableId != RT_TABLE_MAIN) {
+		rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
+		rtap->rta_type = RTA_TABLE;
+		rtap->rta_len = RTA_LENGTH(sizeof(uint32_t));
+		uint32_t tbl = (uint32_t)tableId;
+		memcpy(RTA_DATA(rtap), &tbl, sizeof(uint32_t));
+		rtl += RTA_ALIGN(rtap->rta_len);
 	}
 
 	req.nl.nlmsg_len = NLMSG_LENGTH(rtl);
@@ -783,9 +795,9 @@ void LinuxNetLink::addRoute(const InetAddress& target, const InetAddress& via, c
 	req.nl.nlmsg_pid = 0;
 	req.nl.nlmsg_seq = ++_seq;
 	req.rt.rtm_family = target.ss_family;
-	req.rt.rtm_table = RT_TABLE_MAIN;
+	req.rt.rtm_table = (tableId <= 255) ? (uint8_t)tableId : RT_TABLE_UNSPEC;
 	req.rt.rtm_protocol = RTPROT_STATIC;
-	req.rt.rtm_scope = RT_SCOPE_UNIVERSE;
+	req.rt.rtm_scope = via ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK;
 	req.rt.rtm_type = RTN_UNICAST;
 	req.rt.rtm_dst_len = target.netmaskBits();
 	req.rt.rtm_flags = 0;
@@ -814,6 +826,11 @@ void LinuxNetLink::addRoute(const InetAddress& target, const InetAddress& via, c
 
 void LinuxNetLink::delRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* ifaceName)
 {
+	delRoute(target, via, src, ifaceName, RT_TABLE_MAIN);
+}
+
+void LinuxNetLink::delRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* ifaceName, int tableId)
+{
 	if (! target)
 		return;
 
@@ -839,7 +856,7 @@ void LinuxNetLink::delRoute(const InetAddress& target, const InetAddress& via, c
 	char tmp[64];
 	char tmp2[64];
 	char tmp3[64];
-	fprintf(stderr, "Removing Route. target: %s via: %s src: %s iface: %s\n", target.toString(tmp), via.toString(tmp2), src.toString(tmp3), ifaceName);
+	fprintf(stderr, "Removing Route. target: %s via: %s src: %s iface: %s table: %d\n", target.toString(tmp), via.toString(tmp2), src.toString(tmp3), ifaceName, tableId);
 #endif
 
 	int rtl = sizeof(struct rtmsg);
@@ -859,7 +876,7 @@ void LinuxNetLink::delRoute(const InetAddress& target, const InetAddress& via, c
 	rtl += rtap->rta_len;
 
 	if (via) {
-		rtap = (struct rtattr*)(((char*)rtap) + rtap->rta_len);
+		rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
 		rtap->rta_type = RTA_GATEWAY;
 		if (via.isV4()) {
 			rtap->rta_len = RTA_LENGTH(sizeof(struct in_addr));
@@ -869,10 +886,10 @@ void LinuxNetLink::delRoute(const InetAddress& target, const InetAddress& via, c
 			rtap->rta_len = RTA_LENGTH(sizeof(struct in6_addr));
 			memcpy(RTA_DATA(rtap), &((struct sockaddr_in6*)&via)->sin6_addr, sizeof(struct in6_addr));
 		}
-		rtl += rtap->rta_len;
+		rtl += RTA_ALIGN(rtap->rta_len);
 	}
 	else if (src) {
-		rtap = (struct rtattr*)(((char*)rtap) + rtap->rta_len);
+		rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
 		rtap->rta_type = RTA_SRC;
 		if (src.isV4()) {
 			rtap->rta_len = RTA_LENGTH(sizeof(struct in_addr));
@@ -882,18 +899,29 @@ void LinuxNetLink::delRoute(const InetAddress& target, const InetAddress& via, c
 			rtap->rta_len = RTA_LENGTH(sizeof(struct in6_addr));
 			memcpy(RTA_DATA(rtap), &((struct sockaddr_in6*)&src)->sin6_addr, sizeof(struct in6_addr));
 		}
+		rtl += RTA_ALIGN(rtap->rta_len);
 		req.rt.rtm_src_len = src.netmaskBits();
 	}
 
 	if (ifaceName != NULL) {
 		int interface_index = _indexForInterface(ifaceName);
 		if (interface_index != -1) {
-			rtap = (struct rtattr*)(((char*)rtap) + rtap->rta_len);
+			rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
 			rtap->rta_type = RTA_OIF;
 			rtap->rta_len = RTA_LENGTH(sizeof(int));
 			memcpy(RTA_DATA(rtap), &interface_index, sizeof(int));
-			rtl += rtap->rta_len;
+			rtl += RTA_ALIGN(rtap->rta_len);
 		}
+	}
+
+	// For custom tables, always emit RTA_TABLE (u32) to avoid uint8_t truncation
+	if (tableId != RT_TABLE_MAIN) {
+		rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
+		rtap->rta_type = RTA_TABLE;
+		rtap->rta_len = RTA_LENGTH(sizeof(uint32_t));
+		uint32_t tbl = (uint32_t)tableId;
+		memcpy(RTA_DATA(rtap), &tbl, sizeof(uint32_t));
+		rtl += RTA_ALIGN(rtap->rta_len);
 	}
 
 	req.nl.nlmsg_len = NLMSG_LENGTH(rtl);
@@ -902,12 +930,186 @@ void LinuxNetLink::delRoute(const InetAddress& target, const InetAddress& via, c
 	req.nl.nlmsg_pid = 0;
 	req.nl.nlmsg_seq = ++_seq;
 	req.rt.rtm_family = target.ss_family;
-	req.rt.rtm_table = RT_TABLE_MAIN;
+	req.rt.rtm_table = (tableId <= 255) ? (uint8_t)tableId : RT_TABLE_UNSPEC;
 	req.rt.rtm_protocol = RTPROT_STATIC;
-	req.rt.rtm_scope = RT_SCOPE_UNIVERSE;
+	req.rt.rtm_scope = via ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK;
 	req.rt.rtm_type = RTN_UNICAST;
 	req.rt.rtm_dst_len = target.netmaskBits();
 	req.rt.rtm_flags = 0;
+
+	struct sockaddr_nl pa;
+	bzero(&pa, sizeof(pa));
+	pa.nl_family = AF_NETLINK;
+
+	struct msghdr msg;
+	bzero(&msg, sizeof(msg));
+	msg.msg_name = (void*)&pa;
+	msg.msg_namelen = sizeof(pa);
+
+	struct iovec iov;
+	bzero(&iov, sizeof(iov));
+	iov.iov_base = (void*)&req.nl;
+	iov.iov_len = req.nl.nlmsg_len;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	sendmsg(fd, &msg, 0);
+
+	_doRecv(fd);
+
+	close(fd);
+}
+
+void LinuxNetLink::addPolicyRule(const InetAddress& from, int tableId, int priority)
+{
+	if (! from)
+		return;
+
+	int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	if (fd == -1) {
+		fprintf(stderr, "Error opening RTNETLINK socket: %s\n", strerror(errno));
+		return;
+	}
+
+	_setSocketTimeout(fd);
+
+	struct sockaddr_nl la;
+	bzero(&la, sizeof(la));
+	la.nl_family = AF_NETLINK;
+	la.nl_pid = 0;
+
+	if (bind(fd, (struct sockaddr*)&la, sizeof(struct sockaddr_nl))) {
+		fprintf(stderr, "Error binding RTNETLINK (addPolicyRule): %s\n", strerror(errno));
+		close(fd);
+		return;
+	}
+
+#ifdef ZT_NETLINK_TRACE
+	char tmp[64];
+	fprintf(stderr, "Adding policy rule: from %s table %d priority %d\n", from.toIpString(tmp), tableId, priority);
+#endif
+
+	struct nl_rule_req req;
+	bzero(&req, sizeof(req));
+
+	req.frh.family = AF_INET;
+	req.frh.src_len = 32;
+	req.frh.action = FR_ACT_TO_TBL;
+	req.frh.table = RT_TABLE_UNSPEC;	// rely on FRA_TABLE (u32) attribute
+
+	int rtl = sizeof(struct fib_rule_hdr);
+
+	struct rtattr* rtap = (struct rtattr*)req.buf;
+	rtap->rta_type = FRA_SRC;
+	rtap->rta_len = RTA_LENGTH(sizeof(struct in_addr));
+	memcpy(RTA_DATA(rtap), &((struct sockaddr_in*)&from)->sin_addr, sizeof(struct in_addr));
+	rtl += RTA_ALIGN(rtap->rta_len);
+
+	rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
+	rtap->rta_type = FRA_TABLE;
+	rtap->rta_len = RTA_LENGTH(sizeof(uint32_t));
+	uint32_t tbl = (uint32_t)tableId;
+	memcpy(RTA_DATA(rtap), &tbl, sizeof(uint32_t));
+	rtl += RTA_ALIGN(rtap->rta_len);
+
+	rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
+	rtap->rta_type = FRA_PRIORITY;
+	rtap->rta_len = RTA_LENGTH(sizeof(uint32_t));
+	uint32_t prio = (uint32_t)priority;
+	memcpy(RTA_DATA(rtap), &prio, sizeof(uint32_t));
+	rtl += RTA_ALIGN(rtap->rta_len);
+
+	req.nl.nlmsg_len = NLMSG_LENGTH(rtl);
+	req.nl.nlmsg_flags = NLM_F_REQUEST | NLM_F_CREATE | NLM_F_EXCL | NLM_F_ACK;
+	req.nl.nlmsg_type = RTM_NEWRULE;
+	req.nl.nlmsg_pid = 0;
+	req.nl.nlmsg_seq = ++_seq;
+
+	struct sockaddr_nl pa;
+	bzero(&pa, sizeof(pa));
+	pa.nl_family = AF_NETLINK;
+
+	struct msghdr msg;
+	bzero(&msg, sizeof(msg));
+	msg.msg_name = (void*)&pa;
+	msg.msg_namelen = sizeof(pa);
+
+	struct iovec iov;
+	bzero(&iov, sizeof(iov));
+	iov.iov_base = (void*)&req.nl;
+	iov.iov_len = req.nl.nlmsg_len;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	sendmsg(fd, &msg, 0);
+
+	_doRecv(fd);
+
+	close(fd);
+}
+
+void LinuxNetLink::delPolicyRule(const InetAddress& from, int tableId, int priority)
+{
+	if (! from)
+		return;
+
+	int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	if (fd == -1) {
+		fprintf(stderr, "Error opening RTNETLINK socket: %s\n", strerror(errno));
+		return;
+	}
+
+	_setSocketTimeout(fd);
+
+	struct sockaddr_nl la;
+	bzero(&la, sizeof(la));
+	la.nl_family = AF_NETLINK;
+	la.nl_pid = 0;
+
+	if (bind(fd, (struct sockaddr*)&la, sizeof(struct sockaddr_nl))) {
+		fprintf(stderr, "Error binding RTNETLINK (delPolicyRule): %s\n", strerror(errno));
+		close(fd);
+		return;
+	}
+
+#ifdef ZT_NETLINK_TRACE
+	char tmp[64];
+	fprintf(stderr, "Removing policy rule: from %s table %d priority %d\n", from.toIpString(tmp), tableId, priority);
+#endif
+
+	struct nl_rule_req req;
+	bzero(&req, sizeof(req));
+
+	req.frh.family = AF_INET;
+	req.frh.src_len = 32;
+	req.frh.action = FR_ACT_TO_TBL;
+	req.frh.table = RT_TABLE_UNSPEC;	// rely on FRA_TABLE (u32) attribute
+
+	int rtl = sizeof(struct fib_rule_hdr);
+
+	struct rtattr* rtap = (struct rtattr*)req.buf;
+	rtap->rta_type = FRA_SRC;
+	rtap->rta_len = RTA_LENGTH(sizeof(struct in_addr));
+	memcpy(RTA_DATA(rtap), &((struct sockaddr_in*)&from)->sin_addr, sizeof(struct in_addr));
+	rtl += RTA_ALIGN(rtap->rta_len);
+
+	rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
+	rtap->rta_type = FRA_TABLE;
+	rtap->rta_len = RTA_LENGTH(sizeof(uint32_t));
+	uint32_t tbl = (uint32_t)tableId;
+	memcpy(RTA_DATA(rtap), &tbl, sizeof(uint32_t));
+	rtl += RTA_ALIGN(rtap->rta_len);
+
+	rtap = (struct rtattr*)(((char*)rtap) + RTA_ALIGN(rtap->rta_len));
+	rtap->rta_type = FRA_PRIORITY;
+	rtap->rta_len = RTA_LENGTH(sizeof(uint32_t));
+	uint32_t prio = (uint32_t)priority;
+	memcpy(RTA_DATA(rtap), &prio, sizeof(uint32_t));
+	rtl += RTA_ALIGN(rtap->rta_len);
+
+	req.nl.nlmsg_len = NLMSG_LENGTH(rtl);
+	req.nl.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+	req.nl.nlmsg_type = RTM_DELRULE;
+	req.nl.nlmsg_pid = 0;
+	req.nl.nlmsg_seq = ++_seq;
 
 	struct sockaddr_nl pa;
 	bzero(&pa, sizeof(pa));
