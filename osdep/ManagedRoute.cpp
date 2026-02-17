@@ -408,11 +408,12 @@ static bool _winHasRoute(const NET_LUID& interfaceLuid, const NET_IFINDEX& inter
 
 }	// anonymous namespace
 
-ManagedRoute::ManagedRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* device)
+ManagedRoute::ManagedRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* device, int tableId)
 {
 	_target = target;
 	_via = via;
 	_src = src;
+	_tableId = tableId;
 
 	if (_via.ss_family == AF_INET) {
 		_via.setPort(32);
@@ -570,13 +571,29 @@ bool ManagedRoute::sync()
 	_applied[_target] = false;
 	ExtOsdep::routeAddDel(true, _target, _via, _src, _device);
 #else
-	if ((leftt) && (! LinuxNetLink::getInstance().routeIsSet(leftt, _via, _src, _device))) {
-		_applied[leftt] = false;   // boolean unused
-		LinuxNetLink::getInstance().addRoute(leftt, _via, _src, _device);
+	if (leftt) {
+		if (_tableId != 0 && leftt.isV4()) {
+			// Custom-table routes: always attempt add (NLM_F_EXCL makes duplicates harmless).
+			// This ensures retry on next sync if interface was not yet up.
+			LinuxNetLink::getInstance().addRoute(leftt, _via, _src, _device, _tableId);
+			_applied[leftt] = false;
+		} else {
+			if (! LinuxNetLink::getInstance().routeIsSet(leftt, _via, _src, _device)) {
+				_applied[leftt] = false;
+				LinuxNetLink::getInstance().addRoute(leftt, _via, _src, _device);
+			}
+		}
 	}
-	if ((rightt) && (! LinuxNetLink::getInstance().routeIsSet(rightt, _via, _src, _device))) {
-		_applied[rightt] = false;	// boolean unused
-		LinuxNetLink::getInstance().addRoute(rightt, _via, _src, _device);
+	if (rightt) {
+		if (_tableId != 0 && rightt.isV4()) {
+			LinuxNetLink::getInstance().addRoute(rightt, _via, _src, _device, _tableId);
+			_applied[rightt] = false;
+		} else {
+			if (! LinuxNetLink::getInstance().routeIsSet(rightt, _via, _src, _device)) {
+				_applied[rightt] = false;
+				LinuxNetLink::getInstance().addRoute(rightt, _via, _src, _device);
+			}
+		}
 	}
 #endif	 // ZT_EXTOSDEP
 
@@ -633,7 +650,10 @@ void ManagedRoute::remove()
 #ifdef ZT_EXTOSDEP
 		ExtOsdep::routeAddDel(false, r->first, _via, _src, (_via) ? (const char*)0 : _device);
 #else
-		LinuxNetLink::getInstance().delRoute(r->first, _via, _src, (_via) ? (const char*)0 : _device);
+		if (_tableId != 0 && r->first.isV4())
+			LinuxNetLink::getInstance().delRoute(r->first, _via, _src, (_via) ? (const char*)0 : _device, _tableId);
+		else
+			LinuxNetLink::getInstance().delRoute(r->first, _via, _src, (_via) ? (const char*)0 : _device);
 #endif	 // ZT_EXTOSDEP
 #endif	 // __LINUX__ ----------------------------------------------------------
 

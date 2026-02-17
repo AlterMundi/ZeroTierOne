@@ -29,8 +29,13 @@ class ManagedRoute {
 	friend class SharedPtr<ManagedRoute>;
 
   public:
-	ManagedRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* device);
+	ManagedRoute(const InetAddress& target, const InetAddress& via, const InetAddress& src, const char* device, int tableId = 0);
 	~ManagedRoute();
+
+	inline int tableId() const
+	{
+		return _tableId;
+	}
 
 	/**
 	 * Set or update currently set route
@@ -84,6 +89,7 @@ class ManagedRoute {
 	std::map<InetAddress, bool> _applied;	// routes currently applied
 	char _device[128];
 	char _systemDevice[128];   // for route overrides
+	int _tableId;
 
 	AtomicCounter __refCount;
 };
