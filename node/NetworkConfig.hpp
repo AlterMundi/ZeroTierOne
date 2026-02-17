@@ -187,6 +187,8 @@ namespace ZeroTier {
 #define ZT_NETWORKCONFIG_DICT_KEY_CLIENT_ID "ssocid"
 // SSO Provider
 #define ZT_NETWORKCONFIG_DICT_KEY_SSO_PROVIDER "ssop"
+// Ingress node for IPv4 source-based policy routing
+#define ZT_NETWORKCONFIG_DICT_KEY_INGRESS_NODE_V4 "igv4"
 
 // AuthInfo fields -- used by ncSendError for sso
 
@@ -608,6 +610,11 @@ class NetworkConfig {
 	 * ZT pushed DNS configuration
 	 */
 	ZT_VirtualNetworkDNS dns;
+
+	/**
+	 * IPv4 ingress node address for source-based policy routing (controller-pushed)
+	 */
+	InetAddress ingressNodeV4;
 
 	/**
 	 * SSO enabled flag.
