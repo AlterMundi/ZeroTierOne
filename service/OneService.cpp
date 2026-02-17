@@ -97,6 +97,11 @@ namespace sdkresource = opentelemetry::v1::sdk::resource;
 #include <unistd.h>
 #endif
 
+#ifdef __LINUX__
+#include "../osdep/LinuxNetLink.hpp"
+#include <set>
+#endif
+
 #ifdef __APPLE__
 #include "../osdep/MacDNSHelper.hpp"
 #elif defined(__WINDOWS__)
@@ -309,11 +314,18 @@ class NetworkState {
 		_settings.allowGlobal = false;
 		_settings.allowDefault = false;
 		_settings.allowDNS = false;
+		_settings.allowSourceRouting = false;
 		memset(&_config, 0, sizeof(ZT_VirtualNetworkConfig));
 	}
 
 	~NetworkState()
 	{
+#ifdef __LINUX__
+		for (std::set<InetAddress>::iterator it = _activeSourceRoutingRules.begin(); it != _activeSourceRoutingRules.end(); ++it) {
+			LinuxNetLink::getInstance().delPolicyRule(*it, _sourceRoutingTable, _sourceRoutingPriority);
+		}
+		_activeSourceRoutingRules.clear();
+#endif
 		this->_managedRoutes.clear();
 		this->_tap.reset();
 
@@ -390,6 +402,53 @@ class NetworkState {
 	{
 		return _settings.allowDNS;
 	}
+
+	void setAllowSourceRouting(bool allow)
+	{
+		_settings.allowSourceRouting = allow;
+	}
+
+	bool allowSourceRouting() const
+	{
+		return _settings.allowSourceRouting;
+	}
+
+#ifdef __LINUX__
+	std::set<InetAddress>& activeSourceRoutingRules()
+	{
+		return _activeSourceRoutingRules;
+	}
+
+	const InetAddress& ingressNodeV4() const
+	{
+		return _ingressNodeV4;
+	}
+
+	void setIngressNodeV4(const InetAddress& addr)
+	{
+		_ingressNodeV4 = addr;
+	}
+
+	int sourceRoutingTable() const
+	{
+		return _sourceRoutingTable;
+	}
+
+	void setSourceRoutingTable(int t)
+	{
+		_sourceRoutingTable = t;
+	}
+
+	int sourceRoutingPriority() const
+	{
+		return _sourceRoutingPriority;
+	}
+
+	void setSourceRoutingPriority(int p)
+	{
+		_sourceRoutingPriority = p;
+	}
+#endif
 
 	std::vector<InetAddress> allowManagedWhitelist() const
 	{
@@ -495,6 +554,12 @@ class NetworkState {
 	std::vector<InetAddress> _managedIps;
 	std::map<InetAddress, SharedPtr<ManagedRoute> > _managedRoutes;
 	OneService::NetworkSettings _settings;
+#ifdef __LINUX__
+	InetAddress _ingressNodeV4;
+	std::set<InetAddress> _activeSourceRoutingRules;
+	int _sourceRoutingTable = 0;
+	int _sourceRoutingPriority = 0;
+#endif
 #if ZT_SSO_ENABLED
 	zeroidc::ZeroIDC* _idc;
 #endif
@@ -598,6 +663,21 @@ static void _networkToJson(nlohmann::json& nj, NetworkState& ns)
 	nj["allowGlobal"] = localSettings.allowGlobal;
 	nj["allowDefault"] = localSettings.allowDefault;
 	nj["allowDNS"] = localSettings.allowDNS;
+	nj["allowSourceRouting"] = localSettings.allowSourceRouting;
+
+#ifdef __LINUX__
+	if (ns.ingressNodeV4()) {
+		char igv4tmp[64];
+		nj["ingressNodeV4"] = ns.ingressNodeV4().toIpString(igv4tmp);
+	} else {
+		nj["ingressNodeV4"] = nlohmann::json();
+	}
+	nj["ingressTable"] = ns.sourceRoutingTable();
+	nj["ingressRulePriority"] = ns.sourceRoutingPriority();
+	nj["ingressActive"] = !ns.activeSourceRoutingRules().empty();
+#else
+	nj["ingressNodeV4"] = nlohmann::json();
+#endif
 
 	nlohmann::json aa = nlohmann::json::array();
 	for (unsigned int i = 0; i < ns.config().assignedAddressCount; ++i) {
@@ -1718,6 +1798,7 @@ class OneServiceImpl : public OneService {
 			fprintf(out, "allowGlobal=%d\n", (int)settings.allowGlobal);
 			fprintf(out, "allowDefault=%d\n", (int)settings.allowDefault);
 			fprintf(out, "allowDNS=%d\n", (int)settings.allowDNS);
+			fprintf(out, "allowSourceRouting=%d\n", (int)settings.allowSourceRouting);
 			fclose(out);
 		}
 
@@ -2310,6 +2391,10 @@ class OneServiceImpl : public OneService {
 					json& allowDNS = j["allowDNS"];
 					if (allowDNS.is_boolean()) {
 						ns.setAllowDNS((bool)allowDNS);
+					}
+					json& allowSourceRouting = j["allowSourceRouting"];
+					if (allowSourceRouting.is_boolean()) {
+						ns.setAllowSourceRouting((bool)allowSourceRouting);
 					}
 				}
 				catch (...) {
@@ -3117,6 +3202,48 @@ class OneServiceImpl : public OneService {
 			std::string tapdev(n.tap()->deviceName());
 #endif
 
+#ifdef __LINUX__
+			// Source-based policy routing (IPv4 only)
+			InetAddress ingressV4;
+			{
+				SharedPtr<Network> nw = _node->network(n.config().nwid);
+				if (nw)
+					ingressV4 = nw->config().ingressNodeV4;
+			}
+			n.setIngressNodeV4(ingressV4);
+			const bool sourceRoutingEnabled = ingressV4.isV4() || n.allowSourceRouting();
+			int sourceRoutingTable = 0;
+			int sourceRoutingPriority = 0;
+
+			if (sourceRoutingEnabled) {
+				const uint64_t nwid = n.config().nwid;
+				sourceRoutingTable = n.sourceRoutingTable();
+				if (sourceRoutingTable == 0)
+					sourceRoutingTable = 50000 + (int)(nwid & 0x3FFF);
+				sourceRoutingPriority = n.sourceRoutingPriority();
+				if (sourceRoutingPriority == 0)
+					sourceRoutingPriority = 31800;
+				n.setSourceRoutingTable(sourceRoutingTable);
+				n.setSourceRoutingPriority(sourceRoutingPriority);
+			}
+
+			// Detect transition: was active but now disabled
+			if (! n.activeSourceRoutingRules().empty() && ! sourceRoutingEnabled) {
+				for (std::set<InetAddress>::iterator it = n.activeSourceRoutingRules().begin(); it != n.activeSourceRoutingRules().end(); ++it) {
+					LinuxNetLink::getInstance().delPolicyRule(*it, n.sourceRoutingTable(), n.sourceRoutingPriority());
+				}
+				n.activeSourceRoutingRules().clear();
+				// Force re-creation of routes in main table
+				n.managedRoutes().clear();
+			}
+
+			// Detect transition: was inactive but now enabled
+			if (n.activeSourceRoutingRules().empty() && sourceRoutingEnabled && ! n.managedRoutes().empty()) {
+				// Force re-creation of routes in custom table
+				n.managedRoutes().clear();
+			}
+#endif
+
 			std::vector<InetAddress> tapIps(n.tap()->ips());
 			std::set<InetAddress> myIps(tapIps.begin(), tapIps.end());
 			for (unsigned int i = 0; i < n.config().assignedAddressCount; ++i)
@@ -3147,14 +3274,21 @@ class OneServiceImpl : public OneService {
 
 				// Ignore routes implied by local managed IPs since adding the IP adds the route.
 				// Apple on the other hand seems to need this at least on some versions.
+				// When source routing is enabled on Linux, we still need these routes in the custom table.
 #ifndef __APPLE__
 				bool haveRoute = false;
+#ifdef __LINUX__
+				if (!(sourceRoutingEnabled && target->isV4())) {
+#endif
 				for (std::vector<InetAddress>::iterator ip(n.managedIps().begin()); ip != n.managedIps().end(); ++ip) {
 					if ((target->netmaskBits() == ip->netmaskBits()) && (target->containsAddress(*ip))) {
 						haveRoute = true;
 						break;
 					}
 				}
+#ifdef __LINUX__
+				}
+#endif
 				if (haveRoute)
 					continue;
 #endif
@@ -3163,10 +3297,29 @@ class OneServiceImpl : public OneService {
 
 #ifndef ZT_SDK
 				SharedPtr<ManagedRoute>& mr = n.managedRoutes()[*target];
-				if (! mr)
+				if (! mr) {
+#ifdef __LINUX__
+					int tableForRoute = 0;
+					if (sourceRoutingEnabled && target->isV4())
+						tableForRoute = sourceRoutingTable;
+					mr.set(new ManagedRoute(*target, *via, *src, tapdev.c_str(), tableForRoute));
+#else
 					mr.set(new ManagedRoute(*target, *via, *src, tapdev.c_str()));
 #endif
+				}
+#endif
 			}
+
+#ifdef __LINUX__
+			// Synthesize default route via ingress node when controller-pushed
+			if (ingressV4.isV4() && n.allowDefault()) {
+				InetAddress defaultTarget("0.0.0.0/0");
+				haveRouteTargets.insert(defaultTarget);
+				SharedPtr<ManagedRoute>& mr = n.managedRoutes()[defaultTarget];
+				if (!mr)
+					mr.set(new ManagedRoute(defaultTarget, ingressV4, InetAddress(), tapdev.c_str(), sourceRoutingTable));
+			}
+#endif
 
 			for (std::map<InetAddress, SharedPtr<ManagedRoute> >::iterator r(n.managedRoutes().begin()); r != n.managedRoutes().end();) {
 				if (haveRouteTargets.find(r->first) == haveRouteTargets.end())
@@ -3187,6 +3340,40 @@ class OneServiceImpl : public OneService {
 					r->second->sync();
 				}
 			}
+
+#ifdef __LINUX__
+			// Sync policy rules for source-based routing
+			if (sourceRoutingEnabled) {
+				// Build desired set of rule IPs (assigned IPv4 addresses with /32)
+				std::set<InetAddress> desiredRuleIps;
+				for (unsigned int i = 0; i < n.config().assignedAddressCount; ++i) {
+					InetAddress addr(n.config().assignedAddresses[i]);
+					if (addr.isV4()) {
+						addr.setPort(32);	// /32 for policy rule
+						desiredRuleIps.insert(addr);
+					}
+				}
+
+				// Remove rules for IPs no longer in desired set
+				for (std::set<InetAddress>::iterator it = n.activeSourceRoutingRules().begin(); it != n.activeSourceRoutingRules().end();) {
+					if (desiredRuleIps.find(*it) == desiredRuleIps.end()) {
+						LinuxNetLink::getInstance().delPolicyRule(*it, sourceRoutingTable, sourceRoutingPriority);
+						n.activeSourceRoutingRules().erase(it++);
+					}
+					else {
+						++it;
+					}
+				}
+
+				// Add rules for IPs not yet in active set
+				for (std::set<InetAddress>::iterator it = desiredRuleIps.begin(); it != desiredRuleIps.end(); ++it) {
+					if (n.activeSourceRoutingRules().find(*it) == n.activeSourceRoutingRules().end()) {
+						LinuxNetLink::getInstance().addPolicyRule(*it, sourceRoutingTable, sourceRoutingPriority);
+						n.activeSourceRoutingRules().insert(*it);
+					}
+				}
+			}
+#endif
 		}
 
 		if (syncDns) {
@@ -3570,6 +3757,17 @@ class OneServiceImpl : public OneService {
 							n.setAllowGlobal(nc.getB("allowGlobal", false));
 							n.setAllowDefault(nc.getB("allowDefault", false));
 							n.setAllowDNS(nc.getB("allowDNS", false));
+							n.setAllowSourceRouting(nc.getB("allowSourceRouting", false));
+#ifdef __LINUX__
+							{
+								int64_t srt = nc.getI("sourceRoutingTable", 0);
+								if (srt > 0)
+									n.setSourceRoutingTable((int)srt);
+								int64_t srp = nc.getI("sourceRoutingPriority", 0);
+								if (srp > 0)
+									n.setSourceRoutingPriority((int)srp);
+							}
+#endif
 						}
 					}
 					catch (std::exception& exc) {
