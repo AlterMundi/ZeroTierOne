@@ -3111,7 +3111,7 @@ class OneServiceImpl : public OneService {
 	}
 
 	// Apply or update managed IPs for a configured network (be sure n.tap exists)
-	void syncManagedStuff(NetworkState& n, bool syncIps, bool syncRoutes, bool syncDns)
+	void syncManagedStuff(NetworkState& n, bool syncIps, bool syncRoutes, bool syncDns, bool canQueryNode = true)
 	{
 		char ipbuf[64];
 
@@ -3204,13 +3204,18 @@ class OneServiceImpl : public OneService {
 
 #ifdef __LINUX__
 			// Source-based policy routing (IPv4 only)
+			// canQueryNode is false when called from nodeVirtualNetworkConfigFunction(), because
+			// Node::join() holds _networks_m and _node->network() would deadlock trying to re-acquire it.
+			// In that case, use the cached value; the main I/O loop will refresh it on next bind cycle.
 			InetAddress ingressV4;
-			{
+			if (canQueryNode) {
 				SharedPtr<Network> nw = _node->network(n.config().nwid);
 				if (nw)
 					ingressV4 = nw->config().ingressNodeV4;
+				n.setIngressNodeV4(ingressV4);
+			} else {
+				ingressV4 = n.ingressNodeV4();
 			}
-			n.setIngressNodeV4(ingressV4);
 			const bool sourceRoutingEnabled = ingressV4.isV4() || n.allowSourceRouting();
 			int sourceRoutingTable = 0;
 			int sourceRoutingPriority = 0;
@@ -3803,7 +3808,11 @@ class OneServiceImpl : public OneService {
 						Sleep(10);
 					}
 #endif
-					syncManagedStuff(n, true, true, true);
+					// canQueryNode: CONFIG_UPDATE comes from Network::setConfiguration() which drops all
+					// locks before calling the callback, so it is safe to re-enter _node->network().
+					// UP is triggered from the Network constructor inside Node::join() while _networks_m
+					// is still held — querying _node->network() there would deadlock on _networks_m.
+					syncManagedStuff(n, true, true, true, op != ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_UP);
 					n.tap()->setMtu(nwc->mtu);
 				}
 				else {
