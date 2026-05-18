@@ -314,7 +314,6 @@ class NetworkState {
 		_settings.allowGlobal = false;
 		_settings.allowDefault = false;
 		_settings.allowDNS = false;
-		_settings.allowSourceRouting = false;
 		memset(&_config, 0, sizeof(ZT_VirtualNetworkConfig));
 	}
 
@@ -401,16 +400,6 @@ class NetworkState {
 	bool allowDNS() const
 	{
 		return _settings.allowDNS;
-	}
-
-	void setAllowSourceRouting(bool allow)
-	{
-		_settings.allowSourceRouting = allow;
-	}
-
-	bool allowSourceRouting() const
-	{
-		return _settings.allowSourceRouting;
 	}
 
 #ifdef __LINUX__
@@ -663,7 +652,6 @@ static void _networkToJson(nlohmann::json& nj, NetworkState& ns)
 	nj["allowGlobal"] = localSettings.allowGlobal;
 	nj["allowDefault"] = localSettings.allowDefault;
 	nj["allowDNS"] = localSettings.allowDNS;
-	nj["allowSourceRouting"] = localSettings.allowSourceRouting;
 
 #ifdef __LINUX__
 	if (ns.ingressNodeV4()) {
@@ -1798,7 +1786,6 @@ class OneServiceImpl : public OneService {
 			fprintf(out, "allowGlobal=%d\n", (int)settings.allowGlobal);
 			fprintf(out, "allowDefault=%d\n", (int)settings.allowDefault);
 			fprintf(out, "allowDNS=%d\n", (int)settings.allowDNS);
-			fprintf(out, "allowSourceRouting=%d\n", (int)settings.allowSourceRouting);
 			fclose(out);
 		}
 
@@ -2391,10 +2378,6 @@ class OneServiceImpl : public OneService {
 					json& allowDNS = j["allowDNS"];
 					if (allowDNS.is_boolean()) {
 						ns.setAllowDNS((bool)allowDNS);
-					}
-					json& allowSourceRouting = j["allowSourceRouting"];
-					if (allowSourceRouting.is_boolean()) {
-						ns.setAllowSourceRouting((bool)allowSourceRouting);
 					}
 				}
 				catch (...) {
@@ -3216,7 +3199,7 @@ class OneServiceImpl : public OneService {
 			} else {
 				ingressV4 = n.ingressNodeV4();
 			}
-			const bool sourceRoutingEnabled = ingressV4.isV4() || n.allowSourceRouting();
+			const bool sourceRoutingEnabled = ingressV4.isV4();
 			int sourceRoutingTable = 0;
 			int sourceRoutingPriority = 0;
 
@@ -3762,7 +3745,6 @@ class OneServiceImpl : public OneService {
 							n.setAllowGlobal(nc.getB("allowGlobal", false));
 							n.setAllowDefault(nc.getB("allowDefault", false));
 							n.setAllowDNS(nc.getB("allowDNS", false));
-							n.setAllowSourceRouting(nc.getB("allowSourceRouting", false));
 #ifdef __LINUX__
 							{
 								int64_t srt = nc.getI("sourceRoutingTable", 0);

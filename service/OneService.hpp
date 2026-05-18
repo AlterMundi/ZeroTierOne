@@ -85,11 +85,6 @@ class OneService {
 		 * Allow configuration of DNS for the network
 		 */
 		bool allowDNS;
-
-		/**
-		 * Allow IPv4 source-based policy routing (Linux only)
-		 */
-		bool allowSourceRouting;
 	};
 
 	/**

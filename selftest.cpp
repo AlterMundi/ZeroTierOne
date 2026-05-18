@@ -28,6 +28,7 @@
 #include "osdep/OSUtils.hpp"
 #include "osdep/Phy.hpp"
 #include "osdep/PortMapper.hpp"
+#include "service/OneService.hpp"
 #include "osdep/Thread.hpp"
 
 #include <iostream>
@@ -1238,7 +1239,65 @@ static int testOther()
 	}
 	std::cout << "PASS" << std::endl;
 
-#if 0
+	std::cout << "[other] Testing local.conf omits allowSourceRouting... ";
+	std::cout.flush();
+	{
+		char tempHome[] = "/tmp/zt-selftest-XXXXXX";
+		if (!mkdtemp(tempHome)) {
+			std::cout << "FAIL (mkdtemp)" << std::endl;
+			return -1;
+		}
+
+		std::string networksDir = std::string(tempHome) + ZT_PATH_SEPARATOR_S "networks.d";
+		if (!OSUtils::mkdir(networksDir)) {
+			std::cout << "FAIL (mkdir)" << std::endl;
+			return -1;
+		}
+
+		OneService* svc = OneService::newInstance(tempHome, 0);
+		if (!svc) {
+			std::cout << "FAIL (newInstance)" << std::endl;
+			return -1;
+		}
+
+		OneService::NetworkSettings settings;
+		settings.allowManaged = true;
+		settings.allowGlobal = true;
+		settings.allowDefault = false;
+		settings.allowDNS = false;
+		if (!svc->setNetworkSettings(0x123456789abcdef0ULL, settings)) {
+			delete svc;
+			std::cout << "FAIL (setNetworkSettings)" << std::endl;
+			return -1;
+		}
+
+		delete svc;
+
+		std::string path = networksDir + ZT_PATH_SEPARATOR_S "123456789abcdef0.local.conf";
+		FILE* in = fopen(path.c_str(), "r");
+		if (!in) {
+			std::cout << "FAIL (open local.conf)" << std::endl;
+			return -1;
+		}
+
+		bool sawAllowSourceRouting = false;
+		char line[512];
+		while (fgets(line, sizeof(line), in)) {
+			if (!strncmp(line, "allowSourceRouting=", 19)) {
+				sawAllowSourceRouting = true;
+				break;
+			}
+		}
+		fclose(in);
+
+		if (sawAllowSourceRouting) {
+			std::cout << "FAIL" << std::endl;
+			return -1;
+		}
+	}
+	std::cout << "PASS" << std::endl;
+
+	#if 0
 	std::cout << "[other] Testing Hashtable... "; std::cout.flush();
 	{
 		Hashtable<uint64_t,std::string> ht;
