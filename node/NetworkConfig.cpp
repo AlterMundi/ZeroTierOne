@@ -307,15 +307,6 @@ bool NetworkConfig::toDictionary(Dictionary<ZT_NETWORKCONFIG_DICT_CAPACITY>& d, 
 			}
 		}
 
-		if (this->ingressNodeV4) {
-			tmp->clear();
-			this->ingressNodeV4.serialize(*tmp);
-			if (tmp->size()) {
-				if (!d.add(ZT_NETWORKCONFIG_DICT_KEY_INGRESS_NODE_V4, *tmp))
-					return false;
-			}
-		}
-
 		if (this->ssoVersion == 0) {
 			if (! d.add(ZT_NETWORKCONFIG_DICT_KEY_SSO_VERSION, this->ssoVersion)) {
 				return false;
@@ -568,13 +559,6 @@ bool NetworkConfig::fromDictionary(const Dictionary<ZT_NETWORKCONFIG_DICT_CAPACI
 			if (d.get(ZT_NETWORKCONFIG_DICT_KEY_DNS, *tmp)) {
 				unsigned int p = 0;
 				DNS::deserializeDNS(*tmp, p, &dns);
-			}
-
-			if (d.get(ZT_NETWORKCONFIG_DICT_KEY_INGRESS_NODE_V4, *tmp)) {
-				unsigned int p = 0;
-				this->ingressNodeV4.deserialize(*tmp, p);
-				if (this->ingressNodeV4.ss_family != AF_INET)
-					memset(&this->ingressNodeV4, 0, sizeof(this->ingressNodeV4));
 			}
 
 			this->ssoVersion = d.getUI(ZT_NETWORKCONFIG_DICT_KEY_SSO_VERSION, 0ULL);

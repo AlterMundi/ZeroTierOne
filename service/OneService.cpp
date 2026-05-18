@@ -3211,7 +3211,7 @@ class OneServiceImpl : public OneService {
 			if (canQueryNode) {
 				SharedPtr<Network> nw = _node->network(n.config().nwid);
 				if (nw)
-					ingressV4 = nw->config().ingressNodeV4;
+					ingressV4 = nw->config().ingressNodeV4();
 				n.setIngressNodeV4(ingressV4);
 			} else {
 				ingressV4 = n.ingressNodeV4();

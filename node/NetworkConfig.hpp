@@ -187,8 +187,6 @@ namespace ZeroTier {
 #define ZT_NETWORKCONFIG_DICT_KEY_CLIENT_ID "ssocid"
 // SSO Provider
 #define ZT_NETWORKCONFIG_DICT_KEY_SSO_PROVIDER "ssop"
-// Ingress node for IPv4 source-based policy routing
-#define ZT_NETWORKCONFIG_DICT_KEY_INGRESS_NODE_V4 "igv4"
 
 // AuthInfo fields -- used by ncSendError for sso
 
@@ -267,6 +265,28 @@ class NetworkConfig {
 	 * @return True if dictionary was valid and network config successfully initialized
 	 */
 	bool fromDictionary(const Dictionary<ZT_NETWORKCONFIG_DICT_CAPACITY>& d);
+
+	/**
+	 * Derive the IPv4 ingress gateway from the pushed routes.
+	 *
+	 * A pushed 0.0.0.0/0 route with an IPv4 via address is treated as the
+	 * ingress node for source-based policy routing.
+	 *
+	 * @return IPv4 gateway for the default route, or NULL if none exists
+	 */
+	inline InetAddress ingressNodeV4() const
+	{
+		for (unsigned int i = 0; i < routeCount; ++i) {
+			const InetAddress target(reinterpret_cast<const InetAddress*>(&(routes[i].target)));
+			if (target.isDefaultRoute()) {
+				const InetAddress via(reinterpret_cast<const InetAddress*>(&(routes[i].via)));
+				if (via.isV4()) {
+					return via;
+				}
+			}
+		}
+		return InetAddress();
+	}
 
 	/**
 	 * @return True if broadcast (ff:ff:ff:ff:ff:ff) address should work on this network
@@ -610,11 +630,6 @@ class NetworkConfig {
 	 * ZT pushed DNS configuration
 	 */
 	ZT_VirtualNetworkDNS dns;
-
-	/**
-	 * IPv4 ingress node address for source-based policy routing (controller-pushed)
-	 */
-	InetAddress ingressNodeV4;
 
 	/**
 	 * SSO enabled flag.

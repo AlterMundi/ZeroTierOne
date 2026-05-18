@@ -936,19 +936,6 @@ std::string EmbeddedNetworkController::networkUpdateFromPostData(uint64_t networ
 		}
 	}
 
-	if (b.count("ingressNodeV4")) {
-		json& igv4 = b["ingressNodeV4"];
-		if (igv4.is_null()) {
-			network.erase("ingressNodeV4");
-		} else if (igv4.is_string()) {
-			InetAddress ingress(igv4.get<std::string>().c_str());
-			if (ingress.ss_family == AF_INET) {
-				char tmp[64];
-				network["ingressNodeV4"] = ingress.toIpString(tmp);
-			}
-		}
-	}
-
 	network["id"] = nwids;
 	network["nwid"] = nwids;
 
@@ -2046,15 +2033,6 @@ void EmbeddedNetworkController::_request(uint64_t nwid, const InetAddress& fromA
 					++nc->routeCount;
 				}
 			}
-		}
-	}
-
-	if (network.count("ingressNodeV4")) {
-		const std::string igv4str = OSUtils::jsonString(network["ingressNodeV4"], "");
-		if (!igv4str.empty()) {
-			InetAddress igv4(igv4str.c_str());
-			if (igv4.ss_family == AF_INET)
-				nc->ingressNodeV4 = igv4;
 		}
 	}
 

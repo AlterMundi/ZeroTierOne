@@ -1224,6 +1224,20 @@ static int testOther()
 	std::cout << " " << InetAddress("").toString(buf);
 	std::cout << std::endl;
 
+	std::cout << "[other] Testing NetworkConfig ingress inference from routes... ";
+	std::cout.flush();
+	{
+		NetworkConfig nc;
+		nc.routeCount = 1;
+		*(reinterpret_cast<InetAddress*>(&(nc.routes[0].target))) = InetAddress("0.0.0.0/0");
+		*(reinterpret_cast<InetAddress*>(&(nc.routes[0].via))) = InetAddress("10.0.0.1");
+		if (nc.ingressNodeV4() != InetAddress("10.0.0.1")) {
+			std::cout << "FAIL" << std::endl;
+			return -1;
+		}
+	}
+	std::cout << "PASS" << std::endl;
+
 #if 0
 	std::cout << "[other] Testing Hashtable... "; std::cout.flush();
 	{
